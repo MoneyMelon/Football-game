@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Madden 26: Arms & Athletics Update</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Impact', sans-serif; user-select: none; }
+        #splash-container {
+            position: absolute; width: 100%; height: 100%;
+            background: url('https://r.jina.ai/i/0680196726c2417e9238380e227a9221') no-repeat center center;
+            background-size: cover; z-index: 5; display: flex; flex-direction: column; justify-content: flex-end;
+        }
+        #hud { 
+            position: absolute; top: 20px; left: 20px; color: white; 
+            background: rgba(0,0,0,0.9); padding: 20px; border-left: 8px solid #013369; 
+            z-index: 10; pointer-events: none; border-radius: 4px; min-width: 250px;
+        }
+        #game-stats { font-size: 26px; margin: 5px 0; color: #fff; }
+        #yard-stats { font-size: 14px; color: #00ff00; text-transform: uppercase; letter-spacing: 1px; }
+        #play-menu { 
+            width: 100%; height: 180px; background: linear-gradient(transparent, rgba(0,0,0,0.95) 80%); 
+            display: flex; justify-content: center; align-items: center; gap: 20px; padding-bottom: 20px;
+        }
+        .play-btn { 
+            width: 220px; height: 90px; background: #013369; color: white; 
+            border: 2px solid #fff; cursor: pointer; border-radius: 10px; 
+            font-weight: bold; font-size: 20px; transition: 0.2s;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+        }
+        .play-btn:hover { background: #d50a0a; transform: translateY(-10px); }
+        #msg { 
+            position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); 
+            color: white; font-size: 60px; font-weight: 900; text-shadow: 4px 4px 15px #000;
+            text-align: center; pointer-events: none; width: 100%; z-index: 30;
+        }
+    </style>
+</head>
+<body>
+
+<div id="splash-container">
+    <div id="play-menu">
+        <div class="play-btn" onclick="window.startGame()">START GAME<span>All Out Attack</span></div>
+    </div>
+</div>
+
+<div id="hud">
+    <div id="play-title" style="font-size: 18px; color: #ffeb3b;">NFL LIVE</div>
+    <div id="game-stats">1ST & 10</div>
+    <div id="yard-stats">BALL ON: 20</div>
+</div>
+
+<div id="msg"></div>
+
+<script type="importmap"> 
+{ 
+    "imports": { 
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js" 
+    } 
+} 
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// --- CONSTANTS ---
+const GLOBAL_SPEED = 0.18; 
+const BALL_GRAVITY = 0.012; 
+const PLAYER_RADIUS = 1.75; 
+const FIELD_WIDTH = 80;  
+const FIELD_DEPTH = 200; 
+const GOAL_LINE_SCORING = -78; 
+
+const GAME = {
+    state: 'HUDDLE', play: 'VERTICALS', players: [], keys: {},
+    ball: null, qb: null, userCarrier: null, reticle: null,
+    passTarget: new THREE.Vector3(),
+    mouse: new THREE.Vector2(),
+    lineOfScrimmage: 40, yardsForFirst: 10, down: 1,
+    playActive: false, snapTime: 0
+};
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87CEEB);
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 2000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(50, 100, 50);
+sun.castShadow = true;
+scene.add(sun);
+
+// --- WORLD ---
+function createWorld() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024; canvas.height = 2048;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#2e7d32'; ctx.fillRect(0,0,1024,2048);
+    ctx.fillStyle = '#388e3c'; for(let i=0; i<2048; i+=200) ctx.fillRect(0, i, 1024, 100);
+    
+    ctx.fillStyle = '#013369'; ctx.fillRect(0, 1823, 1024, 225); 
+    ctx.fillStyle = '#d50a0a'; ctx.fillRect(0, 0, 1024, 225);    
+    ctx.fillStyle = 'rgba(255,255,255,0.5)'; for(let i=0; i<2048; i+=204.8) ctx.fillRect(0, i, 1024, 8);
+    
+    const texture = new THREE.CanvasTexture(canvas);
+    const field = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_WIDTH, FIELD_DEPTH), new THREE.MeshStandardMaterial({ map: texture }));
+    field.rotation.x = -Math.PI / 2;
+    field.receiveShadow = true;
+    scene.add(field);
+
+    const wallMat = new THREE.MeshStandardMaterial({color: 0x555555});
+    const wallHeight = 15;
+    const walls = [
+        {w: 2, h: wallHeight, d: FIELD_DEPTH, x: -FIELD_WIDTH/2 - 1, z: 0},
+        {w: 2, h: wallHeight, d: FIELD_DEPTH, x: FIELD_WIDTH/2 + 1, z: 0},
+        {w: FIELD_WIDTH + 4, h: wallHeight, d: 2, x: 0, z: -FIELD_DEPTH/2 - 1},
+        {w: FIELD_WIDTH + 4, h: wallHeight, d: 2, x: 0, z: FIELD_DEPTH/2 + 1}
+    ];
+    walls.forEach(w => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w.w, w.h, w.d), wallMat);
+        m.position.set(w.x, w.h/2, w.z); scene.add(m);
+    });
+
+    GAME.losMesh = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_WIDTH, 0.4), new THREE.MeshBasicMaterial({color: 0x00ffff, transparent: true, opacity: 0.6}));
+    GAME.losMesh.rotation.x = -Math.PI / 2;
+    scene.add(GAME.losMesh);
+    GAME.firstDownMesh = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_WIDTH, 0.4), new THREE.MeshBasicMaterial({color: 0xffff00, transparent: true, opacity: 0.6}));
+    GAME.firstDownMesh.rotation.x = -Math.PI / 2;
+    scene.add(GAME.firstDownMesh);
+}
+createWorld();
+
+GAME.reticle = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.2, 32), new THREE.MeshBasicMaterial({ color: 0xffff00 }));
+GAME.reticle.rotation.x = -Math.PI/2;
+scene.add(GAME.reticle);
+
+function createHuman(color) {
+    const group = new THREE.Group();
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.8, 0.9), new THREE.MeshStandardMaterial({color}));
+    torso.position.y = 2.0; group.add(torso);
+    const headGroup = new THREE.Group(); headGroup.position.y = 3.2;
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.55), new THREE.MeshStandardMaterial({color: 0xffffff}));
+    headGroup.add(helmet);
+    const fmMat = new THREE.MeshStandardMaterial({color: 0x111111});
+    for(let i=0; i<3; i++) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.05, 0.15), fmMat);
+        bar.position.set(0, -0.15 - (i*0.1), 0.45); headGroup.add(bar);
+    }
+    group.add(headGroup);
+
+    const armMat = new THREE.MeshStandardMaterial({color});
+    const lArm = new THREE.Group(); lArm.position.set(-0.95, 2.7, 0); 
+    const lUpper = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.3, 0.45), armMat);
+    lUpper.position.y = -0.6; lArm.add(lUpper); group.add(lArm);
+    const rArm = new THREE.Group(); rArm.position.set(0.95, 2.7, 0);
+    const rUpper = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.3, 0.45), armMat);
+    rUpper.position.y = -0.6; rArm.add(rUpper); group.add(rArm);
+    
+    const lLeg = new THREE.Group(); lLeg.position.set(-0.45, 1.1, 0);
+    const lLM = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.2, 0.55), new THREE.MeshStandardMaterial({color: 0xeeeeee}));
+    lLM.position.y = -0.6; lLeg.add(lLM); group.add(lLeg);
+    const rLeg = new THREE.Group(); rLeg.position.set(0.45, 1.1, 0);
+    const rLM = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.2, 0.55), new THREE.MeshStandardMaterial({color: 0xeeeeee}));
+    rLM.position.y = -0.6; rLeg.add(rLM); group.add(rLeg);
+
+    return { group, lArm, rArm, lLeg, rLeg };
+}
+
+function spawn(x, z, team, role, target = null) {
+    const model = createHuman(team === 'off' ? 0x013369 : 0xd50a0a);
+    model.group.position.set(x, 0, z);
+    // TWEAK: Turn O-Line around to face the D-line/Endzone
+    if(role === 'OL') model.group.rotation.y = Math.PI; 
+    
+    scene.add(model.group);
+    return { 
+        mesh: model.group, lArm: model.lArm, rArm: model.rArm, lLeg: model.lLeg, rLeg: model.rLeg,
+        team, role, targetWR: target, carrier: false, startX: x, startZ: z,
+        lastProbCheck: 0, isBreached: false, isBlocking: false, checksPassed: 0,
+        routeTimer: 0, routeDir: new THREE.Vector3(0,0,-1)
+    };
+}
+
+window.startGame = () => {
+    GAME.state = 'READY'; GAME.playActive = true; GAME.userCarrier = null;
+    document.getElementById('splash-container').style.display = 'none';
+    document.getElementById('msg').innerText = "SPACE TO SNAP";
+    GAME.players.forEach(p => scene.remove(p.mesh));
+    GAME.players = [];
+    const loc = GAME.lineOfScrimmage;
+    GAME.losMesh.position.set(0, 0.05, loc);
+    GAME.firstDownMesh.position.set(0, 0.05, loc - GAME.yardsForFirst);
+    GAME.qb = spawn(0, loc + 5, 'off', 'QB'); 
+    GAME.players.push(GAME.qb);
+    const wrL = spawn(-25, loc + 1, 'off', 'WR');
+    const wrR = spawn(25, loc + 1, 'off', 'WR');
+    GAME.players.push(wrL, wrR);
+    GAME.players.push(spawn(-7, loc + 0.5, 'off', 'OL'), spawn(0, loc + 0.5, 'off', 'OL'), spawn(7, loc + 0.5, 'off', 'OL'));
+    GAME.players.push(spawn(-7, loc - 3, 'def', 'DL'), spawn(0, loc - 3, 'def', 'DL'), spawn(7, loc - 3, 'def', 'DL'));
+    GAME.players.push(spawn(-25, loc - 12, 'def', 'CB', wrL), spawn(25, loc - 12, 'def', 'CB', wrR));
+    if(!GAME.ball) {
+        GAME.ball = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 12), new THREE.MeshStandardMaterial({color: 0x8B4513}));
+        scene.add(GAME.ball);
+    }
+    GAME.ball.position.set(0, 1, loc);
+};
+
+function endPlay(msg, yardsGained) {
+    if(GAME.state === 'HUDDLE') return;
+    GAME.state = 'HUDDLE'; GAME.playActive = false;
+    if (msg === "TOUCHDOWN!") { GAME.lineOfScrimmage = 40; GAME.yardsForFirst = 10; GAME.down = 1; }
+    else { GAME.lineOfScrimmage -= yardsGained; GAME.yardsForFirst -= yardsGained; GAME.down++; }
+    if(GAME.yardsForFirst <= 0) { GAME.down = 1; GAME.yardsForFirst = 10; msg = "FIRST DOWN!"; }
+    if(GAME.down > 4 && msg !== "TOUCHDOWN!") { GAME.down = 1; GAME.yardsForFirst = 10; GAME.lineOfScrimmage = 40; msg = "TURNOVER!"; }
+    document.getElementById('msg').innerText = msg;
+    setTimeout(() => {
+        document.getElementById('msg').innerText = "";
+        document.getElementById('splash-container').style.display = 'flex';
+        const yardVal = Math.round(100 - (Math.abs(GAME.lineOfScrimmage) + 50));
+        document.getElementById('yard-stats').innerText = `BALL ON: ${yardVal} YD LINE`;
+        document.getElementById('game-stats').innerText = `${GAME.down} & ${Math.max(1, Math.round(GAME.yardsForFirst))}`;
+    }, 2000);
+}
+
+function handleCollisions() {
+    for (let i = 0; i < GAME.players.length; i++) {
+        for (let j = i + 1; j < GAME.players.length; j++) {
+            const p1 = GAME.players[i]; const p2 = GAME.players[j];
+            const dist = p1.mesh.position.distanceTo(p2.mesh.position);
+            if (dist < PLAYER_RADIUS) {
+                const diff = new THREE.Vector3().subVectors(p1.mesh.position, p2.mesh.position).normalize();
+                let force = (PLAYER_RADIUS - dist) * 0.5;
+                p1.mesh.position.addScaledVector(diff, force); 
+                p2.mesh.position.addScaledVector(diff, -force);
+            }
+        }
+    }
+}
+
+window.addEventListener('keydown', (e) => {
+    GAME.keys[e.code] = true;
+    if(e.code === 'Space' && GAME.state === 'READY') { 
+        GAME.state = 'LIVE'; document.getElementById('msg').innerText = ""; 
+    }
+});
+window.addEventListener('keyup', (e) => GAME.keys[e.code] = false);
+window.addEventListener('mousemove', (e) => {
+    GAME.mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+    GAME.mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+});
+
+const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const raycaster = new THREE.Raycaster();
+
+window.addEventListener('mousedown', () => {
+    if (GAME.state !== 'LIVE') return;
+    if (GAME.qb.mesh.position.z < GAME.lineOfScrimmage) return;
+    const target = GAME.reticle.position.clone();
+    GAME.passTarget.copy(target); 
+    const dx = target.x - GAME.ball.position.x; const dz = target.z - GAME.ball.position.z;
+    const flightTime = 75; 
+    GAME.ball.vel = new THREE.Vector3(dx / flightTime, (flightTime * BALL_GRAVITY) / 2, dz / flightTime);
+    GAME.state = 'PASS';
+});
+
+function animate() {
+    requestAnimationFrame(animate);
+    const time = Date.now() * 0.001; 
+    const animTime = Date.now() * 0.01;
+    raycaster.setFromCamera(GAME.mouse, camera);
+    const intersectPoint = new THREE.Vector3();
+    raycaster.ray.intersectPlane(groundPlane, intersectPoint);
+    GAME.reticle.position.copy(intersectPoint).y = 0.1;
+
+    if (GAME.playActive) {
+        handleCollisions();
+        let moveDir = new THREE.Vector3(0,0,0);
+        if (GAME.keys['KeyW']) moveDir.z -= 1;
+        if (GAME.keys['KeyS']) moveDir.z += 1;
+        if (GAME.keys['KeyA']) moveDir.x -= 1;
+        if (GAME.keys['KeyD']) moveDir.x += 1;
+        
+        let activePlayer = GAME.userCarrier ? GAME.userCarrier : GAME.qb;
+        if (activePlayer && GAME.state !== 'READY' && moveDir.length() > 0) {
+            moveDir.normalize();
+            activePlayer.mesh.position.addScaledVector(moveDir, GLOBAL_SPEED);
+        }
+
+        GAME.players.forEach(p => {
+            p.mesh.position.x = THREE.MathUtils.clamp(p.mesh.position.x, -FIELD_WIDTH/2 + 1.5, FIELD_WIDTH/2 - 1.5);
+            p.mesh.position.z = THREE.MathUtils.clamp(p.mesh.position.z, -FIELD_DEPTH/2 + 1.5, FIELD_DEPTH/2 + 1.5);
+        });
+
+        if (GAME.state === 'LIVE') {
+            GAME.ball.position.copy(GAME.qb.mesh.position).add(new THREE.Vector3(0.5, 2.5, 0));
+        } else if (GAME.state === 'PASS') {
+            GAME.ball.position.add(GAME.ball.vel); GAME.ball.vel.y -= BALL_GRAVITY; 
+            if (GAME.ball.position.y < 0) endPlay("INCOMPLETE", 0);
+        } else if (GAME.state === 'RUN' && GAME.userCarrier) {
+            GAME.ball.position.copy(GAME.userCarrier.mesh.position).add(new THREE.Vector3(0.3, 2.3, 0));
+        }
+
+        GAME.players.forEach(p => {
+            if (GAME.state === 'READY') return;
+
+            if (!p.isBlocking && !p.carrier) {
+                p.lArm.rotation.x = Math.sin(animTime * 5) * 0.6; p.rArm.rotation.x = -Math.sin(animTime * 5) * 0.6;
+                p.lLeg.rotation.x = -Math.sin(animTime * 5) * 0.4; p.rLeg.rotation.x = Math.sin(animTime * 5) * 0.4;
+            } else if (p.isBlocking) {
+                p.lArm.rotation.x = -1.4; p.rArm.rotation.x = -1.4;
+            } else if (p.carrier) {
+                p.lArm.rotation.x = -1.0; p.rArm.rotation.x = 0.5;
+            }
+
+            if (p.role === 'WR' && !p.carrier) {
+                if (GAME.state === 'PASS') {
+                    const trajDir = new THREE.Vector3().subVectors(new THREE.Vector3(GAME.passTarget.x, 0, GAME.passTarget.z), p.mesh.position).normalize();
+                    p.mesh.position.addScaledVector(trajDir, GLOBAL_SPEED * 1.3);
+                    if (p.mesh.position.distanceTo(GAME.ball.position) < 4.0 && GAME.ball.position.y < 3.5) {
+                        GAME.state = 'RUN'; p.carrier = true; GAME.userCarrier = p;
+                    }
+                } else if (GAME.state === 'LIVE') {
+                    const backWall = -FIELD_DEPTH/2 + 3;
+                    const scrimmageLine = GAME.lineOfScrimmage - 2;
+                    if (Date.now() - p.routeTimer > 1500 || p.mesh.position.z < backWall || p.mesh.position.z > scrimmageLine) {
+                        let newZ = (Math.random()-0.5)*2;
+                        if (p.mesh.position.z < backWall) newZ = 1.0; 
+                        if (p.mesh.position.z > scrimmageLine) newZ = -1.0; 
+                        p.routeDir.set((Math.random()-0.5)*2, 0, newZ).normalize();
+                        p.routeTimer = Date.now();
+                    }
+                    p.mesh.position.addScaledVector(p.routeDir, GLOBAL_SPEED * 0.85);
+                }
+            }
+
+            if (p.role === 'OL' && (GAME.state === 'LIVE' || GAME.state === 'PASS')) {
+                const mirror = (p.startX === 0) ? -1 : 1;
+                const swingX = Math.sin(time * Math.PI * 2) * 1.5 * mirror; 
+                p.mesh.position.x = p.startX + swingX;
+                p.isBlocking = true;
+            }
+
+            if (p.role === 'DL' && (GAME.state === 'LIVE' || GAME.state === 'PASS')) {
+                const nearestOL = GAME.players.find(ol => ol.role === 'OL' && Math.abs(ol.startX - p.startX) < 1);
+                if (nearestOL && !p.isBreached) {
+                    p.mesh.position.x = nearestOL.mesh.position.x;
+                    p.mesh.position.z = THREE.MathUtils.lerp(p.mesh.position.z, nearestOL.mesh.position.z - 1.2, 0.1);
+                    p.isBlocking = true;
+                    if (Date.now() - p.lastProbCheck > 1000) {
+                        p.checksPassed++;
+                        if (p.checksPassed > 1 && Math.random() < 0.25) p.isBreached = true;
+                        p.lastProbCheck = Date.now();
+                    }
+                } else {
+                    p.isBlocking = false;
+                    const chaseDir = new THREE.Vector3().subVectors(GAME.qb.mesh.position, p.mesh.position).normalize();
+                    p.mesh.position.addScaledVector(chaseDir, GLOBAL_SPEED * 1.1);
+                }
+            }
+
+            if (p.role === 'CB' && p.targetWR) {
+                const targetPos = (GAME.state === 'RUN' || (GAME.qb && GAME.qb.mesh.position.z < GAME.lineOfScrimmage)) ? (GAME.userCarrier || GAME.qb).mesh.position : p.targetWR.mesh.position;
+                const chaseDir = new THREE.Vector3().subVectors(targetPos, p.mesh.position).normalize();
+                p.mesh.position.addScaledVector(chaseDir, GLOBAL_SPEED * (GAME.state === 'LIVE' ? 0.9 : 1.1));
+                if (GAME.state === 'PASS' && p.mesh.position.distanceTo(GAME.ball.position) < 1.5 && GAME.ball.position.y < 3.0) endPlay("INTERCEPTED!", 0);
+            }
+
+            const isCarrier = (p.carrier || p === GAME.qb);
+            if (p.team === 'def' && activePlayer && GAME.state !== 'PASS' && p.mesh.position.distanceTo(activePlayer.mesh.position) < 1.6) {
+                endPlay(GAME.state==='LIVE'?"SACKED!":"TACKLED!", (GAME.lineOfScrimmage - activePlayer.mesh.position.z));
+            }
+            if (isCarrier && p.mesh.position.z <= GOAL_LINE_SCORING) {
+                endPlay("TOUCHDOWN!", (GAME.lineOfScrimmage - p.mesh.position.z));
+            }
+        });
+    }
+
+    const camTarget = (GAME.userCarrier) ? GAME.userCarrier.mesh.position : GAME.qb.mesh.position;
+    camera.position.lerp(new THREE.Vector3(camTarget.x, 25, camTarget.z + 32), 0.1);
+    camera.lookAt(camTarget.x, 2, camTarget.z - 15);
+    renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
